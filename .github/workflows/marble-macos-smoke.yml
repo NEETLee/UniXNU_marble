@@ -29,3 +29,13 @@ jobs:
             package/QcomQmp.c package/QcomRpmh.c \
             -o "$RUNNER_TEMP/marble-charging-transport"
           "$RUNNER_TEMP/marble-charging-transport"
+          xcrun clang -std=c11 -O2 -Wall -Wextra -Werror \
+            -I package package/tests/marble_haptics_hal.c \
+            -framework CoreAudio -framework CoreFoundation \
+            -o "$RUNNER_TEMP/marble-haptics-hal"
+          "$RUNNER_TEMP/marble-haptics-hal"
+          xcrun clang -std=c11 -O2 -Wall -Wextra -Werror \
+            -I package/audio package/tests/marble_audio_graph.c \
+            package/audio/ShengGpr.c package/audio/ShengApr.c package/audio/ShengAudioGraph.c \
+            -o "$RUNNER_TEMP/marble-audio-graph"
+          "$RUNNER_TEMP/marble-audio-graph"
