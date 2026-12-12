@@ -1,0 +1,13 @@
+# Marble 22H384: build input audit
+
+Baseline: FoXLinne/UniXNU_marble `8385ca0b45245effe3ae8ceac7182dc5e3898daf` (iOS 18.7.11). This is a source-only inventory, not a boot recipe. No device or proprietary input was used for the CI smoke test.
+
+| Input | What is actually available | Remaining verification |
+| --- | --- | --- |
+| Toolchain | [GitHub macOS ARM64 smoke](https://github.com/NEETLee/UniXNU_marble/actions/runs/49000016452/job/150714234696): Xcode 16.4, SDK lookup, 4,249 Qualcomm ADSP host assertions | A complete standalone kernel build has not run. |
+| Device and graphics source | The [pinned README](https://github.com/FoXLinne/UniXNU_marble/blob/8385ca0b45245effe3ae8ceac7182dc5e3898daf/README.md#L5-L15) pairs device code with NativeMetal and identifies UniXNU/Mesa inputs. | Inventory each checkout and its revision; the optional shader-cache seed is not the persistent Data seed. |
+| Apple restore input | The [22H384 profile](https://github.com/FoXLinne/UniXNU_marble/blob/8385ca0b45245effe3ae8ceac7182dc5e3898daf/profiles/ios-18.7.11-22H384.toml#L10-L25) points to Apple's iPhone XR IPSW and pins extracted components. Owning an iPhone is not a prerequisite for this download. | Obtaining the IPSW is separate from reproducing the system/Cryptex layout, matching storage image manifest and mounted inputs expected by the build. Those have not been reconstructed. |
+| Board firmware | The tree contains device-tree source/blobs and [firmware source records](https://github.com/FoXLinne/UniXNU_marble/blob/8385ca0b45245effe3ae8ceac7182dc5e3898daf/records/adreno725_firmware.json); the records identify stock firmware paths and checksums, not a complete package of working binaries. | Verify candidate-specific provenance and checksums from legitimate stock inputs before using them. |
+| Writable Data and boot baseline | The [packer](https://github.com/FoXLinne/UniXNU_marble/blob/8385ca0b45245effe3ae8ceac7182dc5e3898daf/scripts/pack_ios18_ufs.py#L124-L162) needs a compatible Data seed plus metadata, or a compatible prior candidate. The published profile specifies 64 GiB logical capacity, UUID and build; that is neither an image nor a statement of physical disk usage. | The exact clean seed/baseline for the proven temporary boot and matching image manifest are not established in the fork. Do not use a maintainer's personal Data backup, fake the UUID/checksum, or use a RAM-only seed run as evidence of persistence. |
+
+Next safe gate: isolated source-only checks on GitHub macOS; record exact source revisions, tool versions and first missing input without uploading system images, firmware, personal backups, keys or a boot image. Stop before packaging until inputs are accounted for and keep device work out of CI.
