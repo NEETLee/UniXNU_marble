@@ -1,0 +1,212 @@
+name: Marble iOS 27.2 Audit & Host CI
+
+on:
+  push:
+    branches: [ci/marble-ios27-audit]
+    paths: ['.github/workflows/marble-ios27-audit.yml']
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ios27-audit:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - name: Select Xcode 27.2 and inspect runner toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          if [ -d /Applications/Xcode_27.2.app/Contents/Developer ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+          fi
+          {
+            echo "=== Host & Disk ==="
+            sw_vers
+            uname -m
+            df -h /
+            echo "=== Xcode & SDKs ==="
+            xcode-select -p
+            xcodebuild -version
+            xcrun --sdk macosx --show-sdk-version
+            xcrun --sdk iphoneos --show-sdk-version
+            xcrun clang --version | head -n 2
+            echo "=== Rust & Python ==="
+            rustc --version
+            cargo --version
+            python3 --version
+            echo "=== Auxiliary Tools ==="
+            for t in /usr/bin/aea /usr/bin/compression_tool codesign dtc ldid ipsw meson ninja glslangValidator llvm-as llvm-objcopy mformat; do
+              if command -v "$t" >/dev/null 2>&1; then
+                echo "FOUND: $t -> $(command -v "$t")"
+              else
+                echo "MISSING: $t"
+              fi
+            done
+          } | tee "$RUNNER_TEMP/ci-logs/toolchain.log"
+
+      - name: Fetch pinned upstream commit 780d3b2d
+        shell: bash
+        run: |
+          set -euo pipefail
+          PINNED_SHA="780d3b2d41d80412fd1b3c3237e3422c9bce1cfd"
+          git init "$RUNNER_TEMP/marble"
+          cd "$RUNNER_TEMP/marble"
+          git fetch --depth=3 https://github.com/FoXLinne/UniXNU_marble.git "$PINNED_SHA"
+          git checkout --detach FETCH_HEAD
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+          echo "Checked out: $ACTUAL_SHA"
+          test "$ACTUAL_SHA" = "$PINNED_SHA"
+          git log --oneline -n 3 | tee "$RUNNER_TEMP/ci-logs/git-pin.log"
+
+      - name: Run Python syntax checks and reviewed 27.2 host checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/marble"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pyusb
+
+          "$RUNNER_TEMP/venv/bin/python" - <<'PY' | tee "$RUNNER_TEMP/ci-logs/host-checks.log"
+          import json, pathlib, py_compile, subprocess, sys
+
+          root = pathlib.Path.cwd()
+          scripts = sorted((root / 'scripts').rglob('*.py'))
+          for s in scripts:
+              py_compile.compile(str(s), doraise=True)
+          print(f'PASS: py_compile checked {len(scripts)} Python scripts')
+
+          rc = json.loads((root / 'records/ios27-24B119/repository-checks-2026-11-16.json').read_text())
+          checks = [c['check'] for c in rc['checks']]
+          extra = [
+              'tests/check_marble_surface_clock.py',
+              'tests/check_ios27_storage_capacity.py',
+              'tests/check_ios27_storage_user_api.py',
+              'tests/check_adreno_submit_reject.py',
+              'tests/check_marble_debug_auth.py',
+              'tests/check_marble_gmu_runtime_poll.py',
+              'tests/check_haptics_vnode_hotpath.py',
+              'tests/check_audio_retry_registration.py',
+              'tests/check_activity_stream_24b119.py',
+              'tests/check_ios27_power_workload.py',
+              'tests/check_ios27_text_page_capture.py',
+          ]
+          for item in extra:
+              if item not in checks:
+                  checks.append(item)
+
+          failures = []
+          for rel in checks:
+              path = root / 'scripts' / rel
+              res = subprocess.run([sys.executable, str(path)], cwd=str(root), capture_output=True, text=True, timeout=120)
+              out = (res.stdout + res.stderr).strip()
+              tail = out.splitlines()[-1] if out else 'OK'
+              if res.returncode == 0:
+                  print(f'PASS: {rel} :: {tail}')
+              else:
+                  print(f'FAIL: {rel} (rc={res.returncode})')
+                  print(out[-800:])
+                  failures.append(rel)
+
+          print(f'SUMMARY: passed={len(checks)-len(failures)}/{len(checks)}')
+          if failures:
+              sys.exit(f'Failed checks: {failures}')
+          PY
+
+      - name: Run v49 metal2vulkan-air container regression tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/marble"
+          cargo test \
+            --manifest-path ios27/sources/metal2vulkan/Cargo.toml \
+            -p metal2vulkan-air \
+            --lib container \
+            -- --nocapture \
+            | tee "$RUNNER_TEMP/ci-logs/metal2vulkan-air-container.log"
+
+      - name: Compile standalone iOS 27.2 / 27.0 arm64e components
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/marble"
+          OUT="$RUNNER_TEMP/ios27-builds"
+          mkdir -p "$OUT"
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          {
+            echo "=== Using iphoneos SDK: $SDK ==="
+
+            echo "--- [1] scripts/build_ios27_system_content.py (arm64e-apple-ios27.2) ---"
+            python3 scripts/build_ios27_system_content.py --output "$OUT/system-content"
+            cat "$OUT/system-content/report.json"
+            lipo -info "$OUT/system-content/MarbleSystemContent.dylib"
+            otool -l "$OUT/system-content/MarbleSystemContent.dylib" | grep -A4 LC_BUILD_VERSION
+
+            echo "--- [2] scripts/build_ios27_debug_agent.py (arm64e-apple-ios27.2) ---"
+            python3 scripts/build_ios27_debug_agent.py --output "$OUT/debug-agent"
+            rm -f "$OUT/debug-agent/auth.key" "$OUT/debug-agent/auth.generated.h"
+            cat "$OUT/debug-agent/report.json"
+            lipo -info "$OUT/debug-agent/bin/marble-debug"
+            otool -l "$OUT/debug-agent/bin/marble-debug" | grep -A4 LC_BUILD_VERSION
+
+            echo "--- [3] Standalone userspace adapters (arm64e-apple-ios27.0) ---"
+            xcrun clang -target arm64e-apple-ios27.0 -isysroot "$SDK" -O2 -Wall -Wextra -Werror \
+              -dynamiclib -fblocks package/ios27-runtime/userspace/MarbleAudioRetry27.c -lpthread \
+              -install_name @loader_path/MarbleAudioRetry.dylib \
+              -o "$OUT/MarbleAudioRetry.dylib"
+            codesign --force --sign - --pagesize 4096 "$OUT/MarbleAudioRetry.dylib"
+            codesign --verify --strict "$OUT/MarbleAudioRetry.dylib"
+            lipo -info "$OUT/MarbleAudioRetry.dylib"
+
+            xcrun clang -target arm64e-apple-ios27.0 -isysroot "$SDK" -O2 -Wall -Wextra -Werror \
+              -dynamiclib -fno-objc-arc package/ios27-runtime/userspace/MarbleExecutablePath27.m \
+              -framework Foundation -lobjc -lproc \
+              -install_name @loader_path/MarbleExecutablePath.dylib \
+              -o "$OUT/MarbleExecutablePath.dylib"
+            codesign --force --sign - --pagesize 4096 "$OUT/MarbleExecutablePath.dylib"
+            codesign --verify --strict "$OUT/MarbleExecutablePath.dylib"
+            lipo -info "$OUT/MarbleExecutablePath.dylib"
+
+            xcrun clang -target arm64e-apple-ios27.0 -isysroot "$SDK" -O2 -Wall -Wextra -Werror \
+              -c package/ios27-runtime/userspace/MarbleStorageCapacity27.c \
+              -o "$OUT/MarbleStorageCapacity27.o"
+            file "$OUT/MarbleStorageCapacity27.o"
+          } | tee "$RUNNER_TEMP/ci-logs/ios27-standalone-builds.log"
+
+      - name: Verify live 24B119 IPSW manifest via HTTP Range (metadata only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/marble"
+          python3 - <<'PY' | tee "$RUNNER_TEMP/ci-logs/ipsw-metadata.log"
+          import hashlib, json, pathlib, sys, tomllib
+          from types import SimpleNamespace
+
+          root = pathlib.Path.cwd()
+          sys.path.insert(0, str(root / 'ios27/source/scripts'))
+          from unixnu.ipsw import Ipsw
+
+          profile = tomllib.loads((root / 'profiles/os/ios-27.2-24B119/profile.toml').read_text())
+          inputs_rec = json.loads((root / 'records/ios27-24B119/inputs.json').read_text())
+          ctx = SimpleNamespace(board=profile, out_root=pathlib.Path('/tmp/ipsw-meta-only'))
+          archive = Ipsw(ctx, spec=profile['ipsw']['url'])
+          manifest_bytes = archive.zip.read('BuildManifest.plist')
+          manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+          print('manifest_sha256:', manifest_sha)
+          assert manifest_sha == inputs_rec['manifest_sha256'], 'BuildManifest.plist sha256 mismatch'
+          for comp in ('KernelCache', 'DeviceTree', 'StaticTrustCache', 'Cryptex1,SystemTrustCache', 'OS', 'Cryptex1,SystemOS'):
+              name, size, csize = archive.info(comp)
+              print(f'COMPONENT {comp}: member={name} size={size} compressed={csize}')
+              assert name == inputs_rec['components'][comp]
+          print('PASS: live Apple 24B119 IPSW manifest and component entries verified via Range')
+          PY
+
+      - name: Upload text CI logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: marble-ios27-audit-logs
+          path: ${{ runner.temp }}/ci-logs/*.log
+          retention-days: 14
